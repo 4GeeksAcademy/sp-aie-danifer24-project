@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from datetime import date, datetime, timezone
 from typing import Any, NotRequired, TypedDict
@@ -22,6 +23,7 @@ from langgraph.graph import END, START, StateGraph
 from sqlmodel import Session, select
 
 from services.api.database import engine
+from services.api.services.rfp_events import rfp_event_broker
 from services.api.models import (
     ApprovalStatus,
     DepartmentSection,
@@ -31,6 +33,22 @@ from services.api.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _llm_model() -> str:
+    """Return the configured generation model, with a compatible fallback."""
+    return os.getenv("GENERATION_MODEL") or "gpt-4o-mini"
+
+
+def _llm_client() -> Any:
+    """Build an OpenAI-compatible client from the monorepo LLM configuration."""
+    from openai import OpenAI
+
+    api_key = os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY")
+    if not api_key:
+        raise ValueError("LLM_API_KEY or OPENAI_API_KEY is required")
+    base_url = os.getenv("LLM_BASE_URL")
+    return OpenAI(api_key=api_key, base_url=base_url) if base_url else OpenAI(api_key=api_key)
 
 # ── State schema ────────────────────────────────────────────────────────
 
@@ -195,9 +213,8 @@ _DEPARTMENT_WORKER_PROMPTS = {
 def _llm_classify(text: str, client_name: str = "") -> dict[str, Any] | None:
     # Classify document via OpenAI LLM directly. Returns None if LLM is unavailable.
     try:
-        from openai import OpenAI
-        client = OpenAI()
-    except (ImportError, Exception) as exc:
+        client = _llm_client()
+    except Exception as exc:
         logger.warning("LLM classify import failed: %s", exc)
         return None
 
@@ -223,7 +240,7 @@ def _llm_classify(text: str, client_name: str = "") -> dict[str, Any] | None:
     )
     try:
         raw = client.chat.completions.create(
-            model="gpt-4o-mini",
+            model=_llm_model(),
             messages=[{"role": "user", "content": prompt}],
             temperature=0.1,
         )
@@ -431,6 +448,35 @@ def extract_metadata(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def notify_valid_rfp_ticket(state: dict[str, Any]) -> dict[str, Any]:
+    """Publish the created-ticket event after deterministic metadata extraction.
+
+    This node performs no model/agent call. It runs only on the valid-RFP graph
+    branch, while the ticket is still in its initial analyzing status.
+    """
+    ticket_id = state.get("ticket_id")
+    metadata = state.get("metadata", {})
+    if not ticket_id:
+        return {}
+
+    with Session(engine) as session:
+        ticket = session.exec(select(Ticket).where(Ticket.ticket_id == ticket_id)).first()
+        if not ticket:
+            return {}
+        payload = {
+            "ticket_id": ticket.ticket_id,
+            "rfp_id": ticket.rfp_id,
+            "client_name": metadata.get("client_name", "Cliente no identificado"),
+            "client_hq": metadata.get("client_hq", "España"),
+            "services_requested": metadata.get("services_requested", []),
+            "status": ticket.status.value if hasattr(ticket.status, "value") else ticket.status,
+            "created_at": ticket.created_at.isoformat(),
+        }
+
+    rfp_event_broker.publish("rfp_ticket_created", payload)
+    return {}
+
+
 def route_to_departments(state: dict[str, Any]) -> dict[str, Any]:
     """
     Orchestrator: based on classified departments, prepare worker inputs.
@@ -595,9 +641,8 @@ def _llm_generate_summary(
 ) -> str:
     # Generate a consolidated sales summary via LLM, with fallback.
     try:
-        from openai import OpenAI
-        client = OpenAI()
-    except (ImportError, Exception):
+        client = _llm_client()
+    except Exception:
         parts = [str(d) for d in dept_summaries]
         return "Resumen para ventas - " + client_name + ":\n" + "\n".join(parts)
 
@@ -615,7 +660,7 @@ def _llm_generate_summary(
     )
     try:
         resp = client.chat.completions.create(
-            model="gpt-4o-mini",
+            model=_llm_model(),
             messages=[{"role": "user", "content": prompt}],
             temperature=0.3,
         )
@@ -633,8 +678,7 @@ def _llm_extract_aspects(
 ) -> dict[str, Any] | None:
     # Attempt LLM extraction of department aspects; returns None on failure (heuristic fallback).
     try:
-        from openai import OpenAI
-        client = OpenAI()
+        client = _llm_client()
     except Exception:
         return None
 
@@ -651,7 +695,7 @@ def _llm_extract_aspects(
     )
     try:
         resp = client.chat.completions.create(
-            model="gpt-4o-mini",
+            model=_llm_model(),
             messages=[{"role": "user", "content": prompt}],
             temperature=0.1,
         )
@@ -696,8 +740,11 @@ def persist_results_node(state: dict[str, Any]) -> dict[str, Any]:
         return {"error": "No ticket_id in state"}
 
     with Session(engine) as session:
-        _update_ticket_status(session, ticket_id, TicketStatus.ANALISIS_COMPLETO)
-
+        ticket_obj = session.exec(
+            select(Ticket).where(Ticket.ticket_id == ticket_id)
+        ).first()
+        if ticket_obj and ticket_obj.is_valid_rfp:
+            return {"rfp_id": ticket_obj.rfp_id, "ticket_status": ticket_obj.status}
         rfp_id = _new_id()
         deadline_val = None
         if metadata.get("deadline"):
@@ -729,6 +776,8 @@ def persist_results_node(state: dict[str, Any]) -> dict[str, Any]:
         ).first()
         if ticket_obj:
             ticket_obj.rfp_id = rfp_id
+            ticket_obj.status = TicketStatus.ANALISIS_COMPLETO
+            ticket_obj.updated_at = datetime.now(timezone.utc)
             ticket_obj.is_valid_rfp = True
             ticket_obj.sales_summary = sales_summary
             if handoff_payload:
@@ -745,7 +794,6 @@ def persist_results_node(state: dict[str, Any]) -> dict[str, Any]:
             session.add(dept_section)
 
         session.commit()
-
     return {
         "rfp_id": rfp_id,
         "ticket_status": TicketStatus.ANALISIS_COMPLETO.value,
@@ -764,6 +812,7 @@ def build_rfp_intake_graph() -> StateGraph:
 
     builder.add_node("classify_rfp", classify_rfp)
     builder.add_node("extract_metadata", extract_metadata)
+    builder.add_node("notify_valid_rfp_ticket", notify_valid_rfp_ticket)
     builder.add_node("route_to_departments", route_to_departments)
     builder.add_node("extract_department_aspects", extract_department_aspects)
     builder.add_node("synthesize_results", synthesize_results)
@@ -776,7 +825,8 @@ def build_rfp_intake_graph() -> StateGraph:
         _route_after_classification,
         {"valid": "extract_metadata", "reject": "reject_document"},
     )
-    builder.add_edge("extract_metadata", "route_to_departments")
+    builder.add_edge("extract_metadata", "notify_valid_rfp_ticket")
+    builder.add_edge("notify_valid_rfp_ticket", "route_to_departments")
     builder.add_edge("route_to_departments", "extract_department_aspects")
     builder.add_edge("extract_department_aspects", "synthesize_results")
     builder.add_edge("synthesize_results", "persist_results")

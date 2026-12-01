@@ -11,7 +11,8 @@ from threading import Thread
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlmodel import Session
 
@@ -19,6 +20,7 @@ from services.api.database import engine, get_db
 from services.api.models import DepartmentSection, Ticket, TicketStatus
 from services.api.security import CurrentUser, get_current_user
 from services.api.services.rfp_intake import run_rfp_intake
+from services.api.services.rfp_events import rfp_event_broker, stream_rfp_events
 
 logger = logging.getLogger(__name__)
 router = APIRouter(
@@ -113,6 +115,20 @@ async def upload_rfp(
         "status": TicketStatus.ANALIZANDO.value,
         "message": "RFP recibida. El análisis está en progreso.",
     }
+
+
+@router.get("/events/stream")
+async def rfp_events_stream(request: Request, current_user: CurrentUser = None) -> StreamingResponse:
+    """Authenticated live stream of newly persisted RFP tickets."""
+    return StreamingResponse(
+        stream_rfp_events(request),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/{ticket_id}", response_model=TicketResponse)

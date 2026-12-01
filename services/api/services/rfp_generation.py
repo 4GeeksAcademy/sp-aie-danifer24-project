@@ -13,6 +13,7 @@ Architecture:
 from __future__ import annotations
 
 import json
+import os
 import logging
 import re
 from datetime import datetime, timezone
@@ -33,6 +34,22 @@ from services.api.services.rfp_evaluation import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _llm_model() -> str:
+    """Return the configured generation model, with a compatible fallback."""
+    return os.getenv("GENERATION_MODEL") or "gpt-4o-mini"
+
+
+def _llm_client() -> Any:
+    """Build an OpenAI-compatible client from the monorepo LLM configuration."""
+    from openai import OpenAI
+
+    api_key = os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY")
+    if not api_key:
+        raise ValueError("LLM_API_KEY or OPENAI_API_KEY is required")
+    base_url = os.getenv("LLM_BASE_URL")
+    return OpenAI(api_key=api_key, base_url=base_url) if base_url else OpenAI(api_key=api_key)
 
 # Max times the generator↔evaluator loop may iterate per section before
 # the section (and ticket) is flagged needs_human_review.
@@ -89,8 +106,7 @@ def _generate_draft_llm(
             injected into the prompt so the model corrects the previous draft.
     """
     try:
-        from openai import OpenAI
-        client = OpenAI()
+        client = _llm_client()
     except Exception:
         return None
 
@@ -104,7 +120,7 @@ def _generate_draft_llm(
 
     try:
         resp = client.chat.completions.create(
-            model="gpt-4o-mini",
+            model=_llm_model(),
             messages=[{"role": "user", "content": full_prompt}],
             temperature=0.4,
             max_tokens=1500,
@@ -333,8 +349,7 @@ def _generate_draft_with_feedback(
 def _llm_available() -> bool:
     """Return True if an OpenAI client can be constructed (best-effort)."""
     try:
-        from openai import OpenAI
-        OpenAI()
+        _llm_client()
         return True
     except Exception:
         return False
