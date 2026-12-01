@@ -84,6 +84,11 @@ export default function RFPPage() {
   const [ticketDepartment, setTicketDepartment] = useState("");
   const [ticketPage, setTicketPage] = useState(1);
   const [ticketTotal, setTicketTotal] = useState(0);
+  const [liveTicketIds, setLiveTicketIds] = useState<string[]>([]);
+  const seenLiveTicketIds = useRef<Set<string>>(new Set());
+  const loadRecentTicketsRef = useRef<() => Promise<void>>(async () => {});
+  const ticketListRequestId = useRef(0);
+  const ticketStatusRequestIds = useRef(new Map<string, number>());
   const ticketPageSize = 20;
   const ticketPageCount = Math.max(1, Math.ceil(ticketTotal / ticketPageSize));
 
@@ -163,6 +168,30 @@ export default function RFPPage() {
     }
   }
 
+  async function refreshTicketStatus(id: string) {
+    const token = getStoredAccessToken();
+    if (!token) return;
+    const requestId = (ticketStatusRequestIds.current.get(id) ?? 0) + 1;
+    ticketStatusRequestIds.current.set(id, requestId);
+    try {
+      const response = await fetch(`/api/rfp/${id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+      });
+      if (!response.ok) return;
+      const latest = (await response.json()) as TicketStatus;
+      if (ticketStatusRequestIds.current.get(id) !== requestId) return;
+      setRecentTickets((current) => current.map((item) =>
+        item.ticket_id === id ? { ...item, ...latest } : item
+      ));
+      if (pollIdRef.current === id) setTicket((current) =>
+        current?.ticket_id === id ? { ...current, ...latest } : current
+      );
+    } catch {
+      // The next polling cycle or reconnect will retry the authoritative read.
+    }
+  }
+
   async function pollTicket(id: string) {
     const token = getStoredAccessToken();
     if (!token) return;
@@ -187,15 +216,14 @@ export default function RFPPage() {
         );
       }
 
-      // Only update state if this ticket is still the active one
-      if (pollIdRef.current !== id) return;
-      setTicket(payload as TicketStatus);
-      // Keep the visible ticket list in sync with the authoritative status response.
+      // Always reconcile the list; only replace the detail panel for its active ticket.
       setRecentTickets((current) =>
         current.map((item) =>
           item.ticket_id === id ? { ...item, ...payload } : item
         )
       );
+      if (pollIdRef.current !== id) return;
+      setTicket(payload as TicketStatus);
 
       // If completed (Part 1), load departments
       if (payload.status === "analisis_completo") {
@@ -491,6 +519,7 @@ export default function RFPPage() {
     const token = getStoredAccessToken();
     if (!token) return;
 
+    const requestId = ++ticketListRequestId.current;
     setLoadingList(true);
     try {
       const params = new URLSearchParams({ page: String(ticketPage), page_size: String(ticketPageSize) });
@@ -503,15 +532,26 @@ export default function RFPPage() {
       });
       if (response.ok) {
         const payload = (await response.json()) as TicketList;
-        setRecentTickets(payload.tickets ?? []);
+        if (requestId !== ticketListRequestId.current) return;
+        const tickets = payload.tickets ?? [];
+        setRecentTickets(tickets);
         setTicketTotal(payload.total ?? 0);
+        const activeId = pollIdRef.current;
+        const activeTicket = tickets.find((item) => item.ticket_id === activeId);
+        if (activeTicket) {
+          setTicket((current) => current?.ticket_id === activeId
+            ? { ...current, ...activeTicket }
+            : current);
+        }
       }
     } catch {
       // Silently fail; list is non-critical
     } finally {
-      setLoadingList(false);
+      if (requestId === ticketListRequestId.current) setLoadingList(false);
     }
   }
+
+  loadRecentTicketsRef.current = loadRecentTickets;
 
   const ticketTabs = [
     { id: "todos", label: "Todos" },
@@ -547,6 +587,91 @@ export default function RFPPage() {
     if (pass === undefined) return "⏳";
     return pass ? "✅" : "❌";
   }
+
+  // Fetch + ReadableStream is used instead of EventSource so the JWT can be sent.
+  // A fresh list fetch after every reconnect recovers events missed while offline.
+  useEffect(() => {
+    let stopped = false;
+    let controller: AbortController | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryDelay = 500;
+    let hasConnected = false;
+
+    const run = async () => {
+      while (!stopped) {
+        const token = getStoredAccessToken();
+        if (!token) return;
+        controller = new AbortController();
+        try {
+          const response = await fetch("/api/rfp/events/stream", {
+            headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
+            cache: "no-store",
+            signal: controller.signal,
+          });
+          if (!response.ok || !response.body) throw new Error("RFP event stream unavailable");
+          if (hasConnected) {
+            await loadRecentTicketsRef.current();
+            // Refresh the event's ticket IDs too, not only the currently selected
+            // ticket: its notification may have arrived while the client was offline.
+            await Promise.all(Array.from(seenLiveTicketIds.current, (id) => refreshTicketStatus(id)));
+          }
+          hasConnected = true;
+          retryDelay = 500;
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          while (!stopped) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const frames = buffer.split(/\r?\n\r?\n/);
+            buffer = frames.pop() ?? "";
+            for (const frame of frames) {
+              const eventName = frame.match(/^event:\s*(.+)$/m)?.[1]?.trim();
+              const dataLine = frame.match(/^data:\s*(.+)$/m)?.[1];
+              if (eventName !== "rfp_ticket_created" || !dataLine) continue;
+              try {
+                const incoming = JSON.parse(dataLine) as Partial<TicketStatus>;
+                if (!incoming.ticket_id || seenLiveTicketIds.current.has(incoming.ticket_id)) continue;
+                seenLiveTicketIds.current.add(incoming.ticket_id);
+                setLiveTicketIds((ids) => [incoming.ticket_id!, ...ids].slice(0, 20));
+                setRecentTickets((tickets) => {
+                  if (tickets.some((item) => item.ticket_id === incoming.ticket_id)) return tickets;
+                  const created: TicketStatus = {
+                    ticket_id: incoming.ticket_id!,
+                    status: incoming.status ?? "analizando",
+                    error_message: null,
+                    created_at: incoming.created_at ?? new Date().toISOString(),
+                    rfp_id: incoming.rfp_id ?? null,
+                  };
+                  return ticketPage === 1 ? [created, ...tickets].slice(0, ticketPageSize) : tickets;
+                });
+                setTicketTotal((total) => total + 1);
+              } catch {
+                // Ignore malformed frames; the next recovery fetch reconciles the list.
+              }
+            }
+          }
+        } catch {
+          if (stopped) return;
+        } finally {
+          controller = null;
+        }
+        if (stopped) return;
+        await new Promise<void>((resolve) => {
+          retryTimer = setTimeout(resolve, retryDelay);
+        });
+        retryDelay = Math.min(retryDelay * 2, 30_000);
+      }
+    };
+
+    void run();
+    return () => {
+      stopped = true;
+      controller?.abort();
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [ticketPage]);
 
   // Refresh the current server-side page when filters or pagination change.
   useEffect(() => {
@@ -938,9 +1063,10 @@ export default function RFPPage() {
                   </article>
                 ))}
 
-              {/* Generate button if not yet started */}
-              {ticket?.status === "needs_human_review" &&
-                !drafts && (
+              {/* Generate button when manual review is requested before proposal generation. */}
+              {drafts &&
+                Object.values(drafts).some((info) => info.needs_human_review) &&
+                !Object.values(drafts).some((info) => info.draft_content) && (
                   <div className="hero-actions" style={{ marginTop: "1rem" }}>
                     <button
                       className="btn btn-dark"
@@ -1077,6 +1203,12 @@ export default function RFPPage() {
           ))}
         </div>
         {loadingList && <p>Cargando…</p>}
+        {liveTicketIds.length > 0 && (
+          <aside className="rfp-live-notice" role="status" aria-live="polite">
+            <strong>RFP nueva recibida</strong>
+            <span>{liveTicketIds.length} ticket(s) nuevo(s) durante esta sesión.</span>
+          </aside>
+        )}
         {recentTickets.length === 0 && !loadingList && (
           <p className="empty-state">No hay tickets cargados. Sube una RFP para comenzar.</p>
         )}

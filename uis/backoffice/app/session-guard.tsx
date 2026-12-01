@@ -17,11 +17,13 @@ function ProtectedSession({ children }: { children: ReactNode }) {
   const [result, setResult] = useState<{ error: string } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const trackedView = useRef(false);
+  const authenticatedOnce = useRef(false);
 
   useEffect(() => {
     const controller = new AbortController();
     let generation = 0;
     let checking = false;
+    let retryTimeout: number | null = null;
     function trackAuthorizedView() {
       if (trackedView.current) return;
       trackedView.current = true;
@@ -51,15 +53,27 @@ function ProtectedSession({ children }: { children: ReactNode }) {
       try {
         await validateSession(controller.signal);
         if (!controller.signal.aborted && current === generation) {
+          authenticatedOnce.current = true;
           trackAuthorizedView();
           setResult({ error: "" });
         }
       } catch (error) {
         if (controller.signal.aborted || current !== generation) return;
         if (error instanceof InvalidSessionError) rejectSession();
-        else setResult({ error: error instanceof Error ? error.message : "No se pudo verificar tu sesión." });
-      } finally {
-        checking = false;
+        else if (authenticatedOnce.current) {
+          // A transient API/network outage must not unmount the current page;
+          // keep the workspace usable and let the user retry the failed action.
+          setResult({ error: "" });
+        }         else {
+          setResult({ error: error instanceof Error ? error.message : "No se pudo verificar tu sesión." });
+          if (retryTimeout === null && !controller.signal.aborted) {
+            retryTimeout = window.setTimeout(() => {
+              retryTimeout = null;
+              void checkSession();
+            }, 5000);
+          }
+        }
+      } finally {        checking = false;
       }
     }
     // Avoid validating the session on every brief tab/window focus (for
@@ -80,6 +94,7 @@ function ProtectedSession({ children }: { children: ReactNode }) {
     const timer = window.setInterval(() => { void checkSession(); }, 60000);
     return () => {
       controller.abort();
+      if (retryTimeout !== null) window.clearTimeout(retryTimeout);
       window.clearInterval(timer);
       window.removeEventListener("nexova:unauthorized", rejectSession);
       window.removeEventListener("storage", refreshSession);
