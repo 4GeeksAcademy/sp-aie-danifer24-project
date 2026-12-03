@@ -17,7 +17,9 @@ COPY --from=repo /packages/shared ./packages/shared
 COPY --from=repo /src ./src
 
 ARG NEXT_PUBLIC_INVENTORY_API_URL=http://api:8000
+ARG NEXT_PUBLIC_API_WS_URL=ws://localhost:8000
 ENV NEXT_PUBLIC_INVENTORY_API_URL=${NEXT_PUBLIC_INVENTORY_API_URL}
+ENV NEXT_PUBLIC_API_WS_URL=${NEXT_PUBLIC_API_WS_URL}
 ENV NODE_ENV=production
 
 WORKDIR /app/uis/website
