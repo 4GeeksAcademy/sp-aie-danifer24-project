@@ -72,7 +72,8 @@ services:
       USE_MCP_BACKEND: "true"
       MCP_SERVER_URL: http://mcp:8010/sse
       MCP_CLIENT_TIMEOUT: "30"
-      SUPPLIERS_DB_PATH: ${SUPPLIERS_DB_PATH:?}
+      # This path is inside the container; host-side Windows paths are invalid here.
+      SUPPLIERS_DB_PATH: /app/data/suppliers.json
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       RESEND_FROM_EMAIL: ${RESEND_FROM_EMAIL:-}
       PASSWORD_RESET_URL: ${PASSWORD_RESET_URL:?}
@@ -122,6 +123,7 @@ services:
         repo: .
       args:
         NEXT_PUBLIC_INVENTORY_API_URL: ${NEXT_PUBLIC_INVENTORY_API_URL:-http://api:${API_PORT:?}}
+        NEXT_PUBLIC_API_WS_URL: ${NEXT_PUBLIC_API_WS_URL:-ws://localhost:${API_PORT:?}}
     depends_on:
       - api
     init: true

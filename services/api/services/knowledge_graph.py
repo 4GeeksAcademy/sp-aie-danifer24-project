@@ -15,14 +15,15 @@ from uuid import uuid4
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
-from data.pipelines.rag import generate_answer, retrieve
+from data.pipelines.rag import retrieve
+from services.api.services.rag_generation import generate_answer
 from services.api.models import IncidentBranch, IncidentCategory, IncidentOrigin, IncidentStatus
 from services.api.services.agent_memory import get_memory_service
 from services.api.services.harness import post_generation_guardrails, post_rag_guardrails
 from services.api.services.system_prompt import build_secure_prompt
 from mcps.nexova_mcp.request_context import api_bearer_token
 
-# ── Tool provider selection ──────────────────────────────────────────────
+# â”€â”€ Tool provider selection â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # When USE_MCP_BACKEND is truthy, the agent routes incident and inventory
 # lookups through the MCP Server instead of hitting databases directly.
 _USE_MCP_BACKEND = os.environ.get("USE_MCP_BACKEND", "").lower() in ("1", "true", "yes")
@@ -55,7 +56,7 @@ else:
         InventoryToolOutcome,
         lookup_inventory,
     )
-# ─────────────────────────────────────────────────────────────────────────
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +99,7 @@ _NODE_NAMES = {
 }
 _TRANSITIONS = {
     START: {"receive_question"},
-    "receive_question": {"route_request", END},  # error → END directly
+    "receive_question": {"route_request", END},  # error â†’ END directly
     "route_request": {"incident_lookup", "inventory_lookup", "reject_inventory_write", "retrieve"},
     "incident_lookup": {"incident_response"},
     "incident_response": {"retrieve", "evaluate_memory"},
@@ -205,6 +206,9 @@ def build_knowledge_graph(
     retrieve_fn: Callable[..., list[dict[str, Any]]] = retrieve,
     generate_fn: Callable[..., str] = generate_answer,
     *,
+    on_token: Callable[[str], None] | None = None,
+    is_cancelled: Callable[[], bool] | None = None,
+    stream_fn: Callable[..., Any] | None = None,
     incident_fn: Callable[[IncidentLookupInput], IncidentLookupOutput] = lookup_incidents,
     inventory_fn: Callable[[InventoryLookupInput], InventoryLookupOutput] = lookup_inventory,
     checkpointer: Any | None = None,
@@ -215,7 +219,7 @@ def build_knowledge_graph(
     def receive_question(state: KnowledgeGraphState) -> KnowledgeGraphState:
         question = state.get("question", "").strip()
         if not question:
-            error = "La pregunta no puede estar vacía."
+            error = "La pregunta no puede estar vacÃ­a."
             return {
                 "question": question,
                 "error": error,
@@ -236,12 +240,12 @@ def build_knowledge_graph(
         # route to incidents; business policy questions continue through RAG.
         question = state["question"]
         write_match = re.search(
-            r"\b(crear|crea|creación|añadir|añade|agregar|agrega|actualizar|actualiza|modificar|modifica|cambiar|cambia|eliminar|elimina|borrar|borra|delete|create|update|modify|remove)\b",
+            r"\b(crear|crea|creaciÃ³n|aÃ±adir|aÃ±ade|agregar|agrega|actualizar|actualiza|modificar|modifica|cambiar|cambia|eliminar|elimina|borrar|borra|delete|create|update|modify|remove)\b",
             question,
             re.IGNORECASE,
         )
         inventory_context = re.search(
-            r"\b(producto|inventario|stock|existencias|SKU|art[ií]culo)\b",
+            r"\b(producto|inventario|stock|existencias|SKU|art[iÃ­]culo)\b",
             question,
             re.IGNORECASE,
         )
@@ -258,7 +262,7 @@ def build_knowledge_graph(
             question,
             re.IGNORECASE,
         )
-        # Recognise natural formulations such as “qué incidente tiene el ID 1”.
+        # Recognise natural formulations such as â€œquÃ© incidente tiene el ID 1â€.
         # Restrict this fallback to incident-related questions so unrelated IDs
         # are not routed to the Incidents Manager.
         if incident_match is None and re.search(
@@ -313,7 +317,7 @@ def build_knowledge_graph(
             route = "retrieve"
 
         rag_intent = bool(re.search(
-            r"\b(pol[ií]tica|procedimiento|contrato|documentaci[oó]n|seg[uú]n|c[oó]mo|por qu[eé]|requisito|tarifa|precio|condiciones)\b",
+            r"\b(pol[iÃ­]tica|procedimiento|contrato|documentaci[oÃ³]n|seg[uÃº]n|c[oÃ³]mo|por qu[eÃ©]|requisito|tarifa|precio|condiciones)\b",
             question,
             re.IGNORECASE,
         ))
@@ -394,7 +398,7 @@ def build_knowledge_graph(
         if outcome.outcome == IncidentToolOutcome.FOUND:
             lines = [
                 f"Incidencia {record.id}: estado {record.status.value}, "
-                f"categoría {record.category.value}, origen {record.origin.value}, "
+                f"categorÃ­a {record.category.value}, origen {record.origin.value}, "
                 f"creada {record.created_at.isoformat()}, actualizada {record.updated_at.isoformat()}."
                 for record in outcome.incidents
             ]
@@ -403,7 +407,7 @@ def build_knowledge_graph(
             answer = (
                 "No pude confirmar el estado de ese ticket ahora mismo."
                 if outcome.outcome == IncidentToolOutcome.ERROR
-                else "No se encontró una incidencia que coincida con la consulta."
+                else "No se encontrÃ³ una incidencia que coincida con la consulta."
             )
         return {
             "answer": answer,
@@ -447,7 +451,7 @@ def build_knowledge_graph(
                 for product in outcome.products
             )
         elif outcome.outcome == InventoryToolOutcome.NOT_FOUND:
-            answer = "No encontré un producto que coincida con la consulta."
+            answer = "No encontrÃ© un producto que coincida con la consulta."
         else:
             answer = "No pude confirmar el stock del producto ahora mismo."
         return {
@@ -498,20 +502,63 @@ def build_knowledge_graph(
         partial = state.get("partial_answer")
         if not partial:
             return rag_answer
-        if rag_answer.startswith("No tengo información suficiente"):
+        if rag_answer.startswith("No tengo informaciÃ³n suficiente"):
             return f"{partial}\n\n{rag_answer}"
         return f"{partial}\n\n{rag_answer}"
 
     def generate_response(state: KnowledgeGraphState) -> KnowledgeGraphState:
         # Usar system prompt seguro con separacion instrucciones/contexto/input
         secure_prompt = build_secure_prompt(state["question"], state["chunks"])
-        rag_answer = generate_fn(secure_prompt, state["chunks"])
+        # Build and validate the complete answer first, so post-generation
+        # guardrails remain authoritative. The WebSocket streams only the
+        # final guarded answer in chunks after this node completes.
+        if stream_fn is not None:
+            if is_cancelled and is_cancelled():
+                from services.api.services.rag_generation import GenerationCancelled
+                raise GenerationCancelled()
+            fragments = []
+            upstream = stream_fn(secure_prompt, state["chunks"], is_cancelled=is_cancelled)
+            try:
+                for fragment in upstream:
+                    if is_cancelled and is_cancelled():
+                        from services.api.services.rag_generation import GenerationCancelled
+                        raise GenerationCancelled()
+                    fragments.append(fragment)
+            finally:
+                close = getattr(upstream, "close", None)
+                if callable(close):
+                    close()
+            rag_answer = "".join(fragments).strip()
+            if not rag_answer:
+                raise RuntimeError("El modelo de generación devolvió una respuesta vacía.")
+        else:
+            rag_answer = generate_fn(secure_prompt, state["chunks"])
         answer = _with_partial_answer(state, rag_answer)
 
         # Guardrail post-generacion: detectar datos sensibles en la respuesta
         post_guardrail = post_generation_guardrails(answer, question=state.get("question", ""))
         safe_answer = post_guardrail["safe_answer"]
-
+        if stream_fn is not None and safe_answer:
+            # Release only guardrail-approved text, in small chunks. This keeps
+            # the existing agent policy authoritative while the UI renders the
+            # answer progressively; no unchecked model output reaches clients.
+            try:
+                from langgraph.config import get_stream_writer
+                writer = get_stream_writer()
+                for start in range(0, len(safe_answer), 24):
+                    if is_cancelled and is_cancelled():
+                        from services.api.services.rag_generation import GenerationCancelled
+                        raise GenerationCancelled()
+                    writer({"event": "token_chunk", "data": {"token": safe_answer[start:start + 24]}})
+                    import time
+                    time.sleep(0.025)
+            except RuntimeError:
+                if on_token is not None:
+                    for start in range(0, len(safe_answer), 24):
+                        if is_cancelled and is_cancelled():
+                            from services.api.services.rag_generation import GenerationCancelled
+                            raise GenerationCancelled()
+                        on_token(safe_answer[start:start + 24])
         return {
             "answer": safe_answer,
             "trace": _record(
@@ -533,7 +580,7 @@ def build_knowledge_graph(
         r"temperatura|lluvia|soleado|nublado|viento|"
         r"hora\s+(?:actual|es|exacta)|qu[eé]\s+hora\s+(?:es|tengo)|"
         r"fecha|d[ií]a\s+(?:de\s+hoy|actual|es)|qu[eé]\s+d[ií]a\s+es\s+hoy|"
-        r"noticia|deporte|f[uú]tbol|b[eé]isbol|baloncesto|"
+        r"noticia|deporte|f[uÃº]tbol|b[eÃ©]isbol|baloncesto|"
         r"receta|cocinar|pel[ií]cula|canci[oó]n|c[oó]mo\s+(?:est[áa]\s+el|est[aá]n|se\s+)|"
         r"qu[eé]\s+(?:significa|es)\s+)"
         r"(?!.*(?:ticket|incidencia|soporte|tarifa|procedimiento|contrato|pol[ií]tica|FAQ|reembolso))",
@@ -548,7 +595,7 @@ def build_knowledge_graph(
             secure_prompt = build_secure_prompt(question, [])
             rag_answer = generate_fn(secure_prompt, [])
         else:
-            rag_answer = "No tengo información suficiente en la base de conocimiento para responder esa pregunta."
+            rag_answer = "No tengo informaciÃ³n suficiente en la base de conocimiento para responder esa pregunta."
         answer = _with_partial_answer(state, rag_answer)
         return {
             "answer": answer,
@@ -585,17 +632,17 @@ def build_knowledge_graph(
         if not answer or not question:
             return {"trace": _record(state, "evaluate_memory", proposal_created=False, reason="no_content")}
 
-        # ── Memorizability heuristics ──────────────────────────────────────
+        # â”€â”€ Memorizability heuristics â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         answer_lower = answer.casefold()
         question_lower = question.casefold()
 
         # Check for escalation/correction patterns
         has_escalation = bool(re.search(
-            r"\b(escalaci[óo]n|escalar|reasignaci[óo]n|reasignar|derivar|transferir|redirigir)\b",
+            r"\b(escalaci[Ã³o]n|escalar|reasignaci[Ã³o]n|reasignar|derivar|transferir|redirigir)\b",
             answer_lower,
         ))
         has_sla_change = bool(re.search(
-            r"\b(SLA|acuerdo\s+de\s+nivel|tiempo\s+de\s+resoluci[óo]n|plazo)\b",
+            r"\b(SLA|acuerdo\s+de\s+nivel|tiempo\s+de\s+resoluci[Ã³o]n|plazo)\b",
             answer_lower,
         ))
         has_preference = bool(re.search(
@@ -623,7 +670,7 @@ def build_knowledge_graph(
                 strong_signal=strong_signal,
             )}
 
-        # ── Build proposal fact ────────────────────────────────────────────
+        # â”€â”€ Build proposal fact â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         # Extract entity if identifiable
         entity = _extract_entity(answer)
         fact_type = (
@@ -646,7 +693,7 @@ def build_knowledge_graph(
             "entity": entity,
         }
 
-        # ── Check for existing proposal ── (singleton enforcement)
+        # â”€â”€ Check for existing proposal â”€â”€ (singleton enforcement)
         try:
             mem_svc = get_memory_service()
             if mem_svc.has_proposal():
@@ -666,7 +713,7 @@ def build_knowledge_graph(
         proposal_suffix = (
             f"\n\n---\n*He registrado que {content}*"
             f"\n¿Quieres que lo recuerde para futuras conversaciones? "
-            "(responde 'sí' para guardarlo, 'no' para descartarlo o corrígelo si no es exacto.)"
+            "(responde 'sÃ­' para guardarlo, 'no' para descartarlo o corrÃ­gelo si no es exacto.)"
         )
         updated_answer = answer + proposal_suffix
 
@@ -682,7 +729,7 @@ def build_knowledge_graph(
             ),
         }
 
-    # ── Helper: extract a concise entity reference ─────────────────────
+    # â”€â”€ Helper: extract a concise entity reference â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     def _extract_entity(text: str) -> str:
         """Try to extract a business entity (client name, ticket type, category)."""
         # Look for "cliente de <...>", "clientes <...>"
@@ -712,7 +759,7 @@ def build_knowledge_graph(
         for sentence in sentences:
             if re.search(
                 r"\b(?:escalaci[oó]n|SLA|prefiere|siempre|suele|t[ií]pico|patr[oó]n|"
-                r"cambi[oó]|nuevo|actualizado|directo|resuelve)\b",
+                r"cambi[oÃ³]|nuevo|actualizado|directo|resuelve)\b",
                 sentence, re.IGNORECASE,
             ):
                 candidates.append(sentence.strip())

@@ -1,9 +1,14 @@
 """HTTP endpoint exposing the compiled knowledge agent graph."""
 
+import asyncio
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
+from jose import JWTError, jwt
+from services.api.security import JWT_ALGORITHM, JWT_SECRET_KEY, create_access_token
+from services.api.services.chat_sessions import chat_sessions
+from services.api.services.chat_stream import run_turn
 
 from services.api.security import CurrentUser, get_current_user
 
@@ -20,6 +25,86 @@ router = APIRouter(
     tags=["agent"],
     dependencies=[Depends(get_current_user)],
 )
+# WebSocket authentication uses its query token explicitly; do not inherit the
+# HTTPBearer router dependency, which cannot read browser WS Authorization headers.
+chat_ws_router = APIRouter(tags=["agent"])
+
+
+@router.post("/chat-sessions")
+async def create_chat_session(current_user: CurrentUser) -> dict:
+    """Create a session owned by the authenticated user."""
+    session = await chat_sessions.create(current_user.id)
+    return {"session_id": session.session_id, "agent_id": session.agent_id, "status": session.status}
+
+
+@chat_ws_router.websocket("/agent/chat/{session_id}/ws")
+async def chat_websocket(websocket: WebSocket, session_id: str, token: str = "") -> None:
+    """Authenticated per-session chat socket. Token is supplied in the URL query."""
+    try:
+        payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        if payload.get("purpose", "access") != "access":
+            raise JWTError("Not an access token")
+        user_id = int(payload.get("sub", ""))
+    except (JWTError, TypeError, ValueError):
+        await websocket.close(code=4401, reason="Authentication required")
+        return
+
+    try:
+        session = await chat_sessions.restore(session_id, user_id)
+    except PermissionError:
+        await websocket.close(code=4404, reason="Chat session not found")
+        return
+    await websocket.accept()
+    queue = await chat_sessions.subscribe(session_id)
+    await websocket.send_json({"event": "session_snapshot", "data": {"session_id": session_id, "agent_id": session.agent_id, "status": session.status, "messages": session.messages}})
+    turn_task: asyncio.Task | None = None
+    try:
+        while True:
+            receive_task = asyncio.create_task(websocket.receive_json())
+            event_task = asyncio.create_task(queue.get())
+            done, pending = await asyncio.wait({receive_task, event_task}, return_when=asyncio.FIRST_COMPLETED)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            for task in done:
+                value = task.result()
+                if task is receive_task:
+                    event = value
+                    kind = event.get("event")
+                    if kind == "user_message":
+                        text = str(event.get("data", {}).get("text", "")).strip()
+                        if not text:
+                            await websocket.send_json({"event": "error", "data": {"detail": "Message cannot be empty"}})
+                            continue
+                        if turn_task and not turn_task.done():
+                            turn_task.cancel()
+                            try:
+                                await turn_task
+                            except BaseException:
+                                pass
+                        turn_task = asyncio.create_task(run_turn(chat_sessions, session, text))
+                    elif kind == "interrupt_requested":
+                        new_input = str(event.get("data", {}).get("new_input", "")).strip()
+                        if turn_task and not turn_task.done():
+                            turn_task.cancel()
+                            try:
+                                await turn_task
+                            except (asyncio.CancelledError, Exception):
+                                pass
+                        if new_input:
+                            turn_task = asyncio.create_task(run_turn(chat_sessions, session, new_input))
+                else:
+                    await websocket.send_json(value)
+    except WebSocketDisconnect:
+        if turn_task and not turn_task.done():
+            turn_task.cancel()
+            try:
+                await turn_task
+            except BaseException:
+                pass
+    finally:
+        await chat_sessions.unsubscribe(session_id, queue)
 
 
 @router.get("/guardrail-stats")
@@ -37,7 +122,6 @@ def agent_query(
     Invoke the compiled graph, handling pending memory proposals before
     graph execution.
     """
-    from services.api.security import create_access_token
 
     # ── Phase 1: Handle any pending memory proposal ────────────────────────
     mem_svc = get_memory_service()

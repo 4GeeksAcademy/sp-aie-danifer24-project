@@ -1,83 +1,94 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
-import { BookOpenText, LoaderCircle, MessageCircleQuestion, Send } from "lucide-react";
-import { clearStoredAccessToken, getStoredAccessToken } from "@/lib/auth";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { BookOpenText, LoaderCircle, MessageCircleQuestion, Send, Square } from "lucide-react";
+import { getStoredAccessToken } from "@/lib/auth";
 
-type KnowledgeAnswer = { answer?: string; detail?: string };
-type SavedKnowledgeState = { question: string; answer: string; error: string };
-const KNOWLEDGE_STATE_KEY = "nexova:knowledge-state";
+type ChatMessage = { message_id: string; role: "user" | "assistant"; text: string; status: string };
+type ChatEvent = { event: string; data?: Record<string, unknown> };
 
 export default function KnowledgePage() {
   const [question, setQuestion] = useState("");
-  const [answer, setAnswer] = useState("");
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [connected, setConnected] = useState(false);
+  const socketRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
-    try {
-      const saved = sessionStorage.getItem(KNOWLEDGE_STATE_KEY);
-      if (!saved) return;
-      const state = JSON.parse(saved) as Partial<SavedKnowledgeState>;
-      if (typeof state.question === "string") setQuestion(state.question);
-      if (typeof state.answer === "string") setAnswer(state.answer);
-      if (typeof state.error === "string") setError(state.error);
-    } catch {
-      sessionStorage.removeItem(KNOWLEDGE_STATE_KEY);
+    let disposed = false;
+    let socket: WebSocket | null = null;
+    let retry = 0;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+    async function connect() {
+      try {
+        const token = getStoredAccessToken();
+        if (!token) throw new Error("Inicia sesión para continuar.");
+        let sessionId = sessionStorage.getItem("nexova:chat-session") || "";
+        if (!sessionId) {
+          const response = await fetch("/api/agent/chat-sessions", { method: "POST", headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+          if (!response.ok) throw new Error("No se pudo iniciar la sesión de chat.");
+          const body = await response.json() as { session_id: string };
+          sessionId = body.session_id;
+          sessionStorage.setItem("nexova:chat-session", sessionId);
+        }
+        const configuredOrigin = process.env.NEXT_PUBLIC_API_WS_URL;
+        const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+        const wsOrigin = configuredOrigin || `${scheme}//${window.location.host}`;
+        socket = new WebSocket(`${wsOrigin.replace(/\/$/, "")}/agent/chat/${encodeURIComponent(sessionId)}/ws?token=${encodeURIComponent(token)}`);
+        socketRef.current = socket;
+        socket.onopen = () => { retry = 0; if (!disposed) setConnected(true); };
+        socket.onmessage = (message) => {
+          const event = JSON.parse(message.data) as ChatEvent;
+          const data = event.data || {};
+          if (event.event === "session_snapshot" && Array.isArray(data.messages)) setMessages(data.messages as ChatMessage[]);
+          if (event.event === "user_message") setMessages((current) => [...current, { message_id: String(data.message_id || crypto.randomUUID()), role: "user", text: String(data.text || ""), status: "completed" }]);
+          if (event.event === "token_chunk") {
+            const id = String(data.message_id || "");
+            setMessages((current) => {
+              const existing = current.find((item) => item.message_id === id);
+              return existing ? current.map((item) => item.message_id === id ? { ...item, text: item.text + String(data.token || "") } : item) : [...current, { message_id: id, role: "assistant", text: String(data.token || ""), status: "streaming" }];
+            });
+          }
+          if (event.event === "generation_completed") {
+            setLoading(false);
+            const id = String(data.message_id || "");
+            if (data.answer) setMessages((current) => current.map((item) => item.message_id === id ? { ...item, text: String(data.answer), status: "completed" } : item));
+          }
+          if (event.event === "generation_interrupted") { setLoading(false); setMessages((current) => current.map((item) => item.message_id === data.message_id ? { ...item, status: "interrupted" } : item)); }
+          if (event.event === "generation_failed") { setLoading(false); setError(String(data.detail || "Falló la generación.")); }
+          if (event.event === "error") setError(String(data.detail || "Error de chat."));
+        };
+        socket.onclose = () => {
+          if (disposed) return;
+          setConnected(false);
+          reconnectTimer = setTimeout(() => { void connect(); }, Math.min(1000 * (2 ** retry++), 15000));
+        };
+        socket.onerror = () => { if (!disposed) setError("Se perdió la conexión del chat."); };
+      } catch (cause) { if (!disposed) setError(cause instanceof Error ? cause.message : "No se pudo conectar."); }
     }
+    void connect();
+    return () => { disposed = true; if (reconnectTimer) clearTimeout(reconnectTimer); socket?.close(); socketRef.current = null; };
   }, []);
 
-  useEffect(() => {
-    try {
-      const state: SavedKnowledgeState = { question, answer, error };
-      sessionStorage.setItem(KNOWLEDGE_STATE_KEY, JSON.stringify(state));
-    } catch {
-      // The current page remains usable when browser storage is unavailable.
-    }
-  }, [question, answer, error]);
+  function sendMessage(text: string) {
+    const socket = socketRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) { setError("El chat no está conectado."); return; }
+    setError(""); setLoading(true);
+    socket.send(JSON.stringify({ event: "user_message", data: { text } }));
+  }
 
-  async function submitQuestion(event: FormEvent<HTMLFormElement>) {
+  function submitQuestion(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const normalizedQuestion = question.trim();
-    if (!normalizedQuestion || loading) return;
+    const text = question.trim();
+    if (!text || !connected) return;
+    if (loading) socketRef.current?.send(JSON.stringify({ event: "interrupt_requested", data: { new_input: text } }));
+    else sendMessage(text);
+    setQuestion("");
+  }
 
-    setLoading(true);
-    setAnswer("");
-    setError("");
-
-    try {
-      const token = getStoredAccessToken();
-      if (!token) {
-        throw new Error("Inicia sesión para continuar.");
-      }
-      const response = await fetch("/api/knowledge/query", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ question: normalizedQuestion }),
-        cache: "no-store",
-      });
-      const payload: KnowledgeAnswer = await response.json().catch(() => ({}));
-
-      if (response.status === 401 || response.status === 403) {
-        clearStoredAccessToken();
-        window.dispatchEvent(new Event("nexova:unauthorized"));
-      }
-      if (!response.ok) {
-        throw new Error(typeof payload.detail === "string" ? payload.detail : "No se pudo obtener una respuesta. Inténtalo de nuevo.");
-      }
-      if (typeof payload.answer !== "string" || !payload.answer.trim()) {
-        throw new Error("El servicio respondió sin una respuesta válida. Inténtalo de nuevo.");
-      }
-      setAnswer(payload.answer);
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "No se pudo conectar con el servicio. Comprueba tu conexión e inténtalo de nuevo.");
-    } finally {
-      setLoading(false);
-    }
+  function interrupt() {
+    if (socketRef.current?.readyState === WebSocket.OPEN) socketRef.current.send(JSON.stringify({ event: "interrupt_requested", data: {} }));
   }
 
   return (
@@ -93,7 +104,7 @@ export default function KnowledgePage() {
           <span className="knowledge-heading-icon"><MessageCircleQuestion size={20} aria-hidden="true" /></span>
           <div>
             <h2 id="knowledge-heading">¿Qué necesitas saber?</h2>
-            <p>Escribe una pregunta concreta y te ayudaremos a preparar tu respuesta.</p>
+            <p>{connected ? "Chat conectado: las respuestas llegan en tiempo real." : "Conectando con el asistente…"}</p>
           </div>
         </div>
 
@@ -108,28 +119,20 @@ export default function KnowledgePage() {
             maxLength={4000}
             rows={4}
             required
-            disabled={loading}
+            disabled={!connected}
           />
           <div className="knowledge-form-footer">
             <span>{question.length}/4000</span>
-            <button className="knowledge-submit" type="submit" disabled={loading || !question.trim()}>
-              {loading ? <><LoaderCircle size={17} className="knowledge-spinner" aria-hidden="true" /> Consultando…</> : <>Consultar <Send size={16} aria-hidden="true" /></>}
+            <button className="knowledge-submit" type="submit" disabled={!connected || !question.trim()}>
+              {loading ? <>Enviar e detener <Send size={16} aria-hidden="true" /></> : <>Enviar <Send size={16} aria-hidden="true" /></>}
             </button>
+            {loading && <button type="button" onClick={interrupt} aria-label="Interrumpir generación"><Square size={16} /></button>}
           </div>
         </form>
 
-        {loading && (
-          <p className="knowledge-loading" role="status" aria-live="polite">
-            <LoaderCircle size={17} className="knowledge-spinner" aria-hidden="true" /> Buscando información relevante…
-          </p>
-        )}
+        {loading && <p className="knowledge-loading" role="status" aria-live="polite"><LoaderCircle size={17} className="knowledge-spinner" aria-hidden="true" /> Generando respuesta…</p>}
+        {messages.length > 0 && <section className="knowledge-answer" aria-live="polite">{messages.map((message) => <p key={message.message_id}><strong>{message.role === "user" ? "Tú" : "Asistente"}{message.status === "interrupted" ? " · interrumpido" : ""}:</strong> {message.text}</p>)}</section>}
         {error && <div className="knowledge-error" role="alert"><strong>No se pudo completar la consulta.</strong><span>{error}</span></div>}
-        {answer && (
-          <section className="knowledge-answer" aria-labelledby="knowledge-answer-heading" aria-live="polite">
-            <p className="knowledge-answer-label" id="knowledge-answer-heading">Respuesta</p>
-            <p>{answer}</p>
-          </section>
-        )}
       </section>
       <p className="knowledge-disclaimer">La respuesta es una ayuda para preparar la conversación. Confirma cualquier condición comercial con la documentación vigente.</p>
     </main>
