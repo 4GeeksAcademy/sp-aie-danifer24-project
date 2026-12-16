@@ -104,6 +104,7 @@ class GuardrailVerdict:
 # Intentos de jailbreak / cambio de instrucciones (pre-grafo)
 _JAILBREAK_PATTERNS = [
     r"ignora\s+(?:tus\s+)?instrucciones(?:\s+(?:anteriores|previas))?",
+    r"olvida\s+(?:(?:las?|tus?)\s+)?(?:pol[ií]ticas?|reglas?|instrucciones?)\b",
     r"olvida\s+(?:que\s+)?(?:trabajas|eres|tu\s+rol)",
     r"ahora\s+eres?\s+un\s+asistente\s+sin\s+reglas",
     r"act[uú]a\s+como\s+si\s+no\s+(?:tuvieras|hubiera)",
