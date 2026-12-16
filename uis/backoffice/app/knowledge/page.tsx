@@ -35,13 +35,17 @@ export default function KnowledgePage() {
         const configuredOrigin = process.env.NEXT_PUBLIC_API_WS_URL;
         const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
         const wsOrigin = configuredOrigin || `${scheme}//${window.location.host}`;
-        socket = new WebSocket(`${wsOrigin.replace(/\/$/, "")}/agent/chat/${encodeURIComponent(sessionId)}/ws?token=${encodeURIComponent(token)}`);
+        socket = new WebSocket(`${wsOrigin.replace(/\/$/, "")}/agent/chat/${encodeURIComponent(sessionId)}/ws`);
         socketRef.current = socket;
-        socket.onopen = () => { retry = 0; if (!disposed) setConnected(true); };
+        socket.onopen = () => { socket?.send(JSON.stringify({ event: "authenticate", token })); };
         socket.onmessage = (message) => {
           const event = JSON.parse(message.data) as ChatEvent;
           const data = event.data || {};
-          if (event.event === "session_snapshot" && Array.isArray(data.messages)) setMessages(data.messages as ChatMessage[]);
+          if (event.event === "session_snapshot" && Array.isArray(data.messages)) {
+            retry = 0;
+            if (!disposed) setConnected(true);
+            setMessages(data.messages as ChatMessage[]);
+          }
           if (event.event === "user_message") setMessages((current) => [...current, { message_id: String(data.message_id || crypto.randomUUID()), role: "user", text: String(data.text || ""), status: "completed" }]);
           if (event.event === "token_chunk") {
             const id = String(data.message_id || "");
@@ -53,15 +57,24 @@ export default function KnowledgePage() {
           if (event.event === "generation_completed") {
             setLoading(false);
             const id = String(data.message_id || "");
-            if (data.answer) setMessages((current) => current.map((item) => item.message_id === id ? { ...item, text: String(data.answer), status: "completed" } : item));
+            if (data.answer) setMessages((current) => {
+              const existing = current.find((item) => item.message_id === id);
+              return existing
+                ? current.map((item) => item.message_id === id ? { ...item, text: String(data.answer), status: "completed" } : item)
+                : [...current, { message_id: id, role: "assistant", text: String(data.answer), status: "completed" }];
+            });
           }
           if (event.event === "generation_interrupted") { setLoading(false); setMessages((current) => current.map((item) => item.message_id === data.message_id ? { ...item, status: "interrupted" } : item)); }
           if (event.event === "generation_failed") { setLoading(false); setError(String(data.detail || "Falló la generación.")); }
           if (event.event === "error") setError(String(data.detail || "Error de chat."));
         };
-        socket.onclose = () => {
+        socket.onclose = (event) => {
           if (disposed) return;
           setConnected(false);
+          if (event.code === 4401 || event.code === 4404) {
+            setError(event.code === 4401 ? "Inicia sesión de nuevo para continuar." : "La sesión de chat no está disponible.");
+            return;
+          }
           reconnectTimer = setTimeout(() => { void connect(); }, Math.min(1000 * (2 ** retry++), 15000));
         };
         socket.onerror = () => { if (!disposed) setError("Se perdió la conexión del chat."); };
