@@ -158,7 +158,7 @@ async function request<T>(path: string, options: RequestInit = {}, protectedRout
 }
 
 export function listAssets(): Promise<Asset[]> {
-  return request<Asset[]>("products");
+  return request<Asset[]>("products", {}, true);
 }
 
 export function listInventoryProgrammes(): Promise<InventoryProgramme[]> {
@@ -166,7 +166,7 @@ export function listInventoryProgrammes(): Promise<InventoryProgramme[]> {
 }
 
 export function getAsset(id: number): Promise<Asset> {
-  return request<Asset>(`products/${encodeURIComponent(id)}`);
+  return request<Asset>(`products/${encodeURIComponent(id)}`, {}, true);
 }
 
 export function createAsset(input: AssetInput): Promise<Asset> {

@@ -56,7 +56,7 @@ def list_programmes():
 
 
 @router.get("/products", response_model=list[AssetResponse])
-def list_products(session: DatabaseSession):
+def list_products(current_user: CurrentUser, session: DatabaseSession):
 	generation = products_cache.generation()
 	cached = products_cache.get("all")
 	if cached is not None:
@@ -100,7 +100,7 @@ def update_product_telemetry_metadata(
 
 
 @router.get("/products/{id}", response_model=AssetResponse)
-def retrieve_product(id: AssetId, session: DatabaseSession):
+def retrieve_product(id: AssetId, current_user: CurrentUser, session: DatabaseSession):
 	return asset_response(session, get_asset(session, id))
 
 

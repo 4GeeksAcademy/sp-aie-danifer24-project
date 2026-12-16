@@ -12,7 +12,8 @@ export async function forwardInventoryRequest(request: Request, suffix: string):
   const headers = new Headers();
   const authorization = request.headers.get("authorization");
   const method = request.method.toUpperCase();
-  const protectedRoute = method !== "GET" || suffix === "orders";
+  const protectedRoute = method !== "GET" || suffix === "orders" ||
+    suffix === "products" || /^products\/[^/]+$/.test(suffix);
 
   if (authorization) headers.set("Authorization", authorization);
   headers.set("Accept", request.headers.get("accept") ?? "application/json");
