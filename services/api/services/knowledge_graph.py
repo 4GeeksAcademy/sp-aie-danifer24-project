@@ -507,8 +507,6 @@ def build_knowledge_graph(
         return f"{partial}\n\n{rag_answer}"
 
     def generate_response(state: KnowledgeGraphState) -> KnowledgeGraphState:
-        # Usar system prompt seguro con separacion instrucciones/contexto/input
-        secure_prompt = build_secure_prompt(state["question"], state["chunks"])
         # Build and validate the complete answer first, so post-generation
         # guardrails remain authoritative. The WebSocket streams only the
         # final guarded answer in chunks after this node completes.
@@ -517,7 +515,9 @@ def build_knowledge_graph(
                 from services.api.services.rag_generation import GenerationCancelled
                 raise GenerationCancelled()
             fragments = []
-            upstream = stream_fn(secure_prompt, state["chunks"], is_cancelled=is_cancelled)
+            upstream = stream_fn(
+                state["question"], state["chunks"], is_cancelled=is_cancelled
+            )
             try:
                 for fragment in upstream:
                     if is_cancelled and is_cancelled():
@@ -532,7 +532,7 @@ def build_knowledge_graph(
             if not rag_answer:
                 raise RuntimeError("El modelo de generación devolvió una respuesta vacía.")
         else:
-            rag_answer = generate_fn(secure_prompt, state["chunks"])
+            rag_answer = generate_fn(state["question"], state["chunks"])
         answer = _with_partial_answer(state, rag_answer)
 
         # Guardrail post-generacion: detectar datos sensibles en la respuesta

@@ -40,6 +40,54 @@ def test_graph_retrieves_once_then_generates_from_retrieved_chunks():
     ]
 
 
+def test_commercial_question_reaches_generation_without_support_prompt_wrapper():
+    question = "¿Qué es la tarifa de headhunting y qué incluye?"
+    retrieved = {
+        "text": "La tarifa estándar de headhunting es el 22% del salario anual bruto.",
+        "source_document": "pricing-model",
+    }
+    generated = []
+
+    def fake_generate(prompt_question, context):
+        generated.append((prompt_question, context))
+        return "Respuesta comercial basada en la documentación."
+
+    graph = build_knowledge_graph(lambda _: [retrieved], fake_generate)
+    graph.invoke(
+        {"question": question, "run_id": "commercial-question-test"},
+        config=run_config("commercial-question-test"),
+    )
+
+    assert generated[0][0] == question
+    assert generated[0][1][0]["text"] == retrieved["text"]
+
+
+def test_streaming_commercial_question_reaches_generation_without_support_prompt_wrapper():
+    question = "¿Qué es la tarifa de headhunting y qué incluye?"
+    retrieved = {
+        "text": "La tarifa estándar de headhunting es el 22% del salario anual bruto.",
+        "source_document": "pricing-model",
+    }
+    generated = []
+
+    def fake_stream(prompt_question, context, *, is_cancelled=None):
+        generated.append((prompt_question, context))
+        yield "Respuesta comercial basada en la documentación."
+
+    graph = build_knowledge_graph(
+        lambda _: [retrieved],
+        lambda prompt_question, context: "",
+        stream_fn=fake_stream,
+    )
+    graph.invoke(
+        {"question": question, "run_id": "streaming-commercial-question-test"},
+        config=run_config("streaming-commercial-question-test"),
+    )
+
+    assert generated[0][0] == question
+    assert generated[0][1][0]["text"] == retrieved["text"]
+
+
 def test_graph_routes_blank_question_to_end_without_retrieval_or_generation():
     calls = []
     graph = build_knowledge_graph(
