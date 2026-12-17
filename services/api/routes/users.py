@@ -35,7 +35,7 @@ def register_user(request: UserCreate, tables: UserTables):
 
 @router.get("", response_model=list[UserResponse])
 def retrieve_users(tables: UserTables, current_user: CurrentUser):
-	return list_users(tables[0])
+	return list_users(tables[0]) if current_user.role is UserRole.ADMIN else [current_user]
 
 
 @router.get("/{user_id}", response_model=UserResponse)

@@ -1,3 +1,11 @@
+## Auditoría de seguridad Nexova (2026-12-15)
+
+- Actualizados los informes NIST y OWASP en `docs/security-audit/` con resultados verificados y limitaciones.
+- Restringidos el listado de usuarios y las consultas de productos; corregidos la respuesta final del chat y el envío del token WebSocket en la URL.
+- El guardrail bloqueó la frase de inyección probada; una aprobación RFP generó el documento, pero registró una identidad distinta de la cuenta que aprobó.
+- Pendiente: probar inyección en documentos y aislamiento de candidatos/agente; verificar las cuatro acciones HITL y corregir la identidad y permisos de aprobación RFP.
+- Pendiente: comprobar SSH, firewall, puertos, UID y TLS/WSS del VPS; evaluar revocación del token expuesto y completar el triaje de dependencias y escáneres.
+
 ## Instrumentación amplia de telemetría de frontend (2026-11-04)
 
 - Creado `packages/shared/telemetry-service.ts`: cliente universal reutilizable en todas las apps (Website, Backoffice, Tracker) con validación estricta de eventos contra schema, cola en memoria, reintentos exponenciales, pseudonimización de userId con HMAC, y sendBeacon al cerrar sesión.

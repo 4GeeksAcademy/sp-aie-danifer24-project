@@ -1,6 +1,7 @@
 """HTTP endpoint exposing the compiled knowledge agent graph."""
 
 import asyncio
+import json
 import logging
 from typing import Optional
 
@@ -25,8 +26,7 @@ router = APIRouter(
     tags=["agent"],
     dependencies=[Depends(get_current_user)],
 )
-# WebSocket authentication uses its query token explicitly; do not inherit the
-# HTTPBearer router dependency, which cannot read browser WS Authorization headers.
+# Browser WebSockets authenticate in their first message, not via HTTPBearer.
 chat_ws_router = APIRouter(tags=["agent"])
 
 
@@ -38,8 +38,31 @@ async def create_chat_session(current_user: CurrentUser) -> dict:
 
 
 @chat_ws_router.websocket("/agent/chat/{session_id}/ws")
-async def chat_websocket(websocket: WebSocket, session_id: str, token: str = "") -> None:
-    """Authenticated per-session chat socket. Token is supplied in the URL query."""
+async def chat_websocket(websocket: WebSocket, session_id: str) -> None:
+    """Authenticate before restoring or publishing any chat data."""
+    await websocket.accept()
+    try:
+        message = await asyncio.wait_for(websocket.receive(), timeout=10)
+    except asyncio.TimeoutError:
+        await websocket.close(code=4401, reason="Authentication required")
+        return
+    if message["type"] == "websocket.disconnect":
+        return
+    try:
+        text = message.get("text")
+        if not isinstance(text, str):
+            raise ValueError("Authentication message must be text")
+        auth = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        await websocket.close(code=4401, reason="Authentication required")
+        return
+    if not isinstance(auth, dict) or auth.get("event") != "authenticate":
+        await websocket.close(code=4401, reason="Authentication required")
+        return
+    token = auth.get("token")
+    if not isinstance(token, str):
+        await websocket.close(code=4401, reason="Authentication required")
+        return
     try:
         payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
         if payload.get("purpose", "access") != "access":
@@ -54,7 +77,6 @@ async def chat_websocket(websocket: WebSocket, session_id: str, token: str = "")
     except PermissionError:
         await websocket.close(code=4404, reason="Chat session not found")
         return
-    await websocket.accept()
     queue = await chat_sessions.subscribe(session_id)
     await websocket.send_json({"event": "session_snapshot", "data": {"session_id": session_id, "agent_id": session.agent_id, "status": session.status, "messages": session.messages}})
     turn_task: asyncio.Task | None = None
