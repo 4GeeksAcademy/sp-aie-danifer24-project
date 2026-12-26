@@ -1,124 +1,86 @@
-# AI Engineering Company Project — Student Template
+# Nexova — AI Engineering project
 
-[![4Geeks Academy](https://img.shields.io/badge/4Geeks-Academy-blue)](https://4geeksacademy.com)
-[![AI Engineering](https://img.shields.io/badge/track-AI%20Engineering-green)](https://4geeksacademy.com/es/programas-de-carrera/ingenieria-ia)
+[Español](./README.es.md)
 
-_Base template for transversal projects in the AI Engineering Career Program — 4Geeks Academy._
+This monorepo contains a solution built for **Nexova**, a talent acquisition and HR consulting company, as part of a company case in the **4Geeks Academy AI Engineering program**. It brings together a public website and internal tools to support recruitment, suppliers, incidents, inventory and commercial enquiries.
 
-> _Instrucciones disponibles en español en [README.es.md](./README.es.md)._
+The project also explores AI-assisted workflows: a conversational agent answers commercial questions using a RAG knowledge base and accesses operational information through MCP tools. Telemetry and reporting support the analysis of business activity.
 
----
-
-## Purpose
-
-This repository is the **starter template** for transversal projects. You will work on real company scenarios (Brasaland, TrackFlow, Nexova), building deliverables that map to course milestones (Web, Programming, Backend, Telemetry, RAG, Agents, Workflows, Real-time).
-
-- Create a template from this repository.
-- Replace the placeholder `CONTEXT.md` with your assigned company context.
-- Use `skills/` and the directory-level `README.md` files as working guidance.
-
----
-
-## Current status of the template
-
-The repository currently provides a **base folder structure and documentation skeleton**. It does not include runnable apps or global scripts yet.
-
-- `CONTEXT.md` is a placeholder and must be replaced with your assigned company context.
-- There is no root `AGENTS.md` yet.
-- Shared package metadata exists in `packages/shared/package.json` (`@repo/shared-types`), but no workspace runner is configured at root.
-
----
-
-## Repository structure
+## Architecture
 
 ```text
-ai-engineering-company-project-monorepo/
-├── README.md
-├── README.es.md
-├── CONTEXT.md                # Placeholder to be replaced with assigned context
-├── agents/                   # Agent patterns/templates and tools docs
-├── data/                     # raw, process, pipelines, eval
-├── docs/                     # Project and architecture documentation
-├── infra/                    # Docker, Terraform, deployment configs
-├── internal/                 # CLIs, packaged migration scripts, internal utilities
-├── mcps/                     # Model Context Protocol (MCP) Servers
-├── packages/
-│   └── shared/               # Shared package (@repo/shared-types)
-├── scripts/                  # Script conventions/documentation
-├── services/                 # APIs and background workers
-├── shared/                   # Shared assets/conventions at repo level
-├── skills/                   # Reusable agent skills
-├── uis/                      # User interfaces (React, Next.js, Streamlit, HTML)
-└── workflows/                # Automation/orchestration documentation
+Website / Backoffice
+        │
+        ▼
+  FastAPI backend ───────────────► PostgreSQL / TinyDB
+        │
+        ├── LangGraph agent ─────► MCP server ──► operational tools
+        │          │
+        │          └── RAG ──────► Qdrant + embedding and generation models
+        │
+        └── Telemetry / reporting ─► Prefect, Celery and Redis
 ```
 
----
+- **Interfaces:** `uis/website/` is the public site; `uis/backoffice/` provides internal operations and team tools. `apps/talent-pipeline-tracker/` is a separate recruitment application.
+- **API:** `services/api/` exposes authentication and business endpoints, including suppliers, incidents, inventory, knowledge and the agent.
+- **AI:** the LangGraph agent uses MCP tools and RAG. The knowledge base draws from four documents: service lines, pricing, hiring-process SLA and objection handling. The documents are chunked and indexed in Qdrant; the model generates answers from retrieved evidence.
+- **Data:** PostgreSQL stores inventory and other application data; TinyDB stores suppliers and other operational records. The project includes telemetry and reporting pipelines, with Prefect for orchestration and Celery/Redis for background tasks.
+- **Shared code and documentation:** `packages/shared/`, `data/` and `docs/` contain shared utilities, pipelines and technical documentation.
 
-## How to start
+## Stack
 
-1. **Use this repository as a template** and create your own project repo.
-2. **Clone** your repository (or open it in Codespaces).
-3. **Replace** `CONTEXT.md` with the full context for your assigned company.
-4. **Review** each top-level folder `README.md` to understand intended responsibilities (`uis/`, `services/`, `data/`, `skills/`, etc.).
-5. **Start implementing** milestone deliverables in `uis/` and `services/`, reusing `packages/shared/` and `data/` as needed.
+| Area | Technologies |
+| --- | --- |
+| Frontend | Next.js, React, TypeScript |
+| Backend | Python, FastAPI, Pydantic, SQLModel |
+| Data and search | PostgreSQL, TinyDB, Qdrant |
+| AI and integrations | LangGraph, MCP, OpenAI-compatible model API |
+| Workflows and operations | Prefect, Celery, Redis, Flower, Docker Compose |
 
-## Local Docker Compose
+## Run locally
 
-To run the local infrastructure (API, Redis, Celery worker, and Flower), pass both environment files in this order:
+### Prerequisites
+
+- Docker with Compose.
+- A PostgreSQL database accessible from the containers. Compose does not start PostgreSQL.
+- A root `.env` configured for your environment. At minimum, Compose requires `DATABASE_URL`, `JWT_SECRET_KEY`, `ACCESS_TOKEN_EXPIRE_MINUTES`, `PASSWORD_RESET_URL`, `API_PORT`, `WEBSITE_PORT`, `BACKOFFICE_PORT`, `NODE_ENV`, `NEXTJS_MODE`, `NEXT_PUBLIC_INVENTORY_API_URL` and `DOCKER_NETWORK_NAME`. Use ports consistent with the public API and frontend URLs. Never commit credentials.
+- For RAG and model-backed features, configure `LLM_API_KEY`, `LLM_BASE_URL`, `EMBEDDING_MODEL` and `GENERATION_MODEL` for a compatible provider. Password recovery requires the Resend settings described in the [API documentation](./services/api/README.md).
+
+### Start the services
+
+From the repository root, after configuring `.env`:
 
 ```bash
-docker compose --env-file .env --env-file .env.docker up -d --build
+docker compose up -d --build
+docker compose ps
 ```
 
-When a variable is defined in both files, the later file (`.env.docker`) takes precedence over the earlier one (`.env`). Variables exported in the shell may override file values. API, worker, and Flower should share `REDIS_URL=redis://redis:6379/0`; `redis` is the service name on the Docker network.
-
-Useful commands using the same env-file order:
+Compose starts the website, backoffice, API, MCP server, Qdrant, Redis, Celery worker and Flower. Open the website and backoffice at the ports set by `WEBSITE_PORT` and `BACKOFFICE_PORT`; the API documentation is at `http://localhost:<API_PORT>/docs`. Typical local ports are 3000, 3001 and 8000, respectively.
 
 ```bash
-docker compose --env-file .env --env-file .env.docker ps
-docker compose --env-file .env --env-file .env.docker logs -f api worker redis flower
-docker compose --env-file .env --env-file .env.docker stop worker
-docker compose --env-file .env --env-file .env.docker start worker
-docker compose --env-file .env --env-file .env.docker down
+docker compose logs -f api uis
+docker compose down
 ```
 
-To start only the worker (and Redis if it is not already running), use `docker compose --env-file .env --env-file .env.docker up -d worker`. The authenticated `POST /reporting/pipeline-runs` endpoint queues the Prefect deployment and returns `202` with `{ "task_id": "..." }`; retrieve its status with `GET /tasks/{task_id}`. `GET /tasks/{task_id}` requires the same authentication as other protected routes. Flower is available on port `5555` to inspect workers and tasks; the worker also logs task ID, attempt, state, duration, and full exception details.
+Stopping Compose does not remove its named volumes. The separate Talent Pipeline Tracker is not started by this Compose configuration.
 
-Keep local/shared configuration and secrets in `.env`; put Docker-specific settings in `.env.docker`, which can override shared values. Do not publish either file if it contains credentials.
+### Prepare the RAG knowledge base
 
-SQL migrations in `services/api/migrations/` change the PostgreSQL schema by creating or updating tables and indexes expected by the code. Adding a migration file to the repository does **not** apply it automatically; apply it once to the intended database before using its feature. For example, `005_celery_dead_letters.sql` creates persistent storage for Celery tasks that exhaust their retries, separate from `job_runs` and `reporting.pipeline_runs`.
+Starting Qdrant does not automatically index the documents. With Python 3.11+, [uv](https://docs.astral.sh/uv/), a reachable Qdrant instance and model credentials configured, run from the repository root:
 
----
+```bash
+uv run --env-file .env --group rag python -c "from data.process.rag import setup; print(setup())"
+```
 
-## Milestones (reference)
+For a command run on the host, `QDRANT_URL` must be reachable from the host, not just from the Docker network. Indexing uses the configured embedding service and may incur provider costs. See the [RAG design](./docs/rag/rag-design.md) for indexing, retrieval and evaluation details.
 
-| Milestone | Focus        | Typical deliverables                        |
-| --------- | ------------ | ------------------------------------------- |
-| 0         | Prework      | Environment setup, first prompts            |
-| 1         | Web          | Corporate website, forms, SEO               |
-| 2         | Programming  | Business logic, scoring, calculations       |
-| 3         | AI-driven UI | AI-generated interfaces                     |
-| 4         | Next.js      | Portals, loyalty app, operations UI         |
-| 5         | Backend      | Central API (locations, menus, sales, etc.) |
-| 6         | Telemetry    | Data pipeline, dashboards                   |
-| 7         | RAG & Memory | Semantic knowledge base, search             |
-| 8         | Agents       | Support, onboarding, training agents        |
-| 9         | Workflows    | n8n automations                             |
-| 10        | Real-time    | Live dashboards, alerts, streaming          |
+Some features need additional setup: SQL migrations must be applied explicitly to the intended database, and reporting requires its own database permissions and Prefect deployment. Do not run migrations or seed scripts against a database without authorization. See the [API documentation](./services/api/README.md) and [technical context](./memory-bank/techContext.md); the latter may describe a different branch or earlier project state.
 
----
+## Further reading
 
-## Links
+- [RAG design](./docs/rag/rag-design.md)
+- [API documentation](./services/api/README.md)
+- [Frontend applications](./uis/README.md)
+- [Business context](./memory-bank/projectbrief.md)
 
-- [4Geeks Academy — AI Engineering](https://4geeksacademy.com/es/programas-de-carrera/ingenieria-ia)
-- [How to start a coding project](https://4geeks.com/lesson/how-to-start-a-project)
-
----
-
-## Contributors
-
-This template was built as part of the 4Geeks Academy AI Engineering Career Program by [@marcogonzalo](https://www.linkedin.com/in/marcogonzalo) and [@alezanchezr](https://x.com/alesanchezr) and many other contributors. Find out more about our [AI Engineering Course](https://4geeksacademy.com/en/career-programs/ai-engineering), and [other courses](https://4geeksacademy.com/en/program-comparison).
-
-You can find other templates and resources like this at the [4Geeks Academy GitHub page](https://github.com/4geeksacademy).
-
-_This template is maintained by 4Geeks Academy for the AI Engineering track. For exclusive use in the programme._
+Based on the 4Geeks Academy AI Engineering company-project template.
